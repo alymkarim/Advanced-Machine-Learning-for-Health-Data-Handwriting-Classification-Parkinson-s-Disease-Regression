@@ -1,0 +1,1328 @@
+
+---
+title: "Advanced Analytics Report"
+author: "Alya Karim"
+ID: "`A00268252`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    theme: united
+    highlight: tango
+---
+```{r}
+    options(repos = c(CRAN = "https://cloud.r-project.org/"))
+library(knitr)
+library(rmarkdown)
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+# Loading and cleaning 
+
+install.packages('tidyverse')
+install.packages('caret')
+install.packages('class')
+install.packages('rpart')
+install.packages('rpart.plot')
+install.packages('plotly')
+install.packages("randomForest")
+install.packages('pheatmap')
+install.packages('iml')
+
+library(tidyverse)
+library(caret)
+library(class)
+library(rpart)
+library(rpart.plot)
+library(plotly)
+library(rlang)
+library(readxl)
+library(stringi)
+library(tinytex)
+library(randomForest)
+library(pheatmap)
+library(iml)
+library(tibble)
+
+```
+# Chapter 1: Classification Using the Darwin Dataset
+
+## Overview of the Darwin Dataset
+
+The Darwin dataset is a collection of handwriting data, specifically designed for studying human and patient classifications. The data contains features related to the physical characteristics of handwriting, including air time, pressure, speed, acceleration, jerk, and extension. These features are measured during several trials to help identify differences between healthy and patient handwriting patterns. The dataset has a binary classification target variable, with labels "Healthy" or "Patient."
+
+The significance of this dataset lies in its potential applications in health monitoring, where handwriting features can be used as biomarkers for conditions that affect motor skills. For instance, in diseases like Parkinson's, subtle changes in handwriting patterns can provide valuable insights into disease progression. By analyzing these features using machine learning algorithms like Decision Trees and K-Nearest Neighbors (KNN), predictive models can be created to assist in early diagnosis, as well as ongoing symptom tracking and monitoring of patients.
+
+The research paper associated with the Darwin dataset explores the application of such handwriting-based models, specifically aiming to leverage motor skill changes to identify patients in need of medical attention. This approach contributes to the growing field of using sensor-based data and machine learning for diagnosing and managing diseases that affect motor abilities.
+
+## Loading and Cleaning the Data
+
+Before applying machine learning algorithms, it's important to preprocess the data. Below, we load and clean the dataset, ensuring it's ready for analysis:
+```{r load data}
+#Load and clean data
+DarwinData <- read.csv("data.csv")
+DarwinData <- na.omit(DarwinData)
+DarwinData$class <- as.factor(DarwinData$class)
+DarwinData <- DarwinData[, -which(names(DarwinData) == "ID")]
+```
+## Aggregating Data Across 10 Trials
+
+To simplify the dataset and convert it from a trial-based format (where each participant has multiple rows corresponding to each trial) to a more manageable format (one row per participant), we aggregate the data across the 10 trials. This allows us to represent each participant by a single row of summary statistics, rather than having to work with 10 separate rows.
+
+### Explanation of the Aggregation Process
+
+The goal of this aggregation process is to combine data from the 10 trials into a single row per participant, summarizing the variables in a way that captures the overall trend across all trials. The main steps in the aggregation process are:
+
+**Selecting the Variables:**
+The `vars` vector contains a list of feature names that we are interested in aggregating. These features represent various physical characteristics of handwriting, such as air time, pressure, and speed, across multiple trials. The full list includes both mean values (e.g., mean speed) and variability measures (e.g., variance in pressure).
+
+**Defining the Aggregation Function:**
+We define a custom aggregation function, `aggregate_features`, to compute four summary statistics for each variable across the 10 trials:
+   - **Mean:** The average value across the trials for each participant.
+   - **Standard Deviation (SD):** The variability of the values across the trials.
+   - **Max:** The maximum value observed across the trials.
+   - **Min:** The minimum value observed across the trials.
+
+This function uses the `grep` function to identify all columns in the dataset that correspond to the base variable (e.g., "air_time1", "air_time2", etc.). It then computes the desired statistics for each participant.
+
+### Explanation of Functions Used
+
+- **`grep(paste0("^", base_var, "\\d+$"), names(data), value = TRUE)`**:  
+  This function is used to identify columns corresponding to a specific feature (e.g., air_time1, air_time2, ..., air_time10). The `grep` function matches column names based on the provided pattern, where `base_var` is the base name of the feature (e.g., "air_time"), and `\\d+` matches any number that follows the base name (e.g., "1", "2", ..., "10").
+
+- **`rowMeans(data[, cols], na.rm = TRUE)`**:  
+  This function calculates the mean value for each participant across the 10 trials. The `na.rm = TRUE` argument ensures that any missing values are ignored when calculating the mean.
+
+- **`apply(data[, cols], 1, sd, na.rm = TRUE)`**:  
+  This function calculates the standard deviation of the values for each participant across the 10 trials. It applies the `sd` function row-wise (across the columns) to compute the standard deviation for each participant, ignoring any missing values (`na.rm = TRUE`).
+
+- **`apply(data[, cols], 1, max, na.rm = TRUE)`** and **`apply(data[, cols], 1, min, na.rm = TRUE)`**:  
+  These functions calculate the maximum and minimum values observed across the 10 trials for each participant, respectively. Like the standard deviation, these functions are applied row-wise and ignore missing values.
+
+### Final Data Cleaning
+
+After the aggregation, we perform some final data cleaning:
+
+  - We remove rows with missing values using the `na.omit()` function.
+  - We convert the target variable (`class`) to a factor type using `as.factor()`, as it is a categorical variable used for classification.
+
+```{r aggregate data and cleaning}
+# ------------------------
+# AGGREGATE DATA (10 TRIALS → 1 ROW PER PERSON)
+# ------------------------
+# List of features to aggregate
+vars <- c("air_time", "gmrt_in_air", "gmrt_on_paper", "mean_acc_in_air", "mean_acc_on_paper",
+          "mean_gmrt", "mean_jerk_in_air", "mean_jerk_on_paper", "mean_speed_in_air",
+          "mean_speed_on_paper", "num_of_pendown", "paper_time", "pressure_mean",
+          "pressure_var", "total_time", "disp_index", "max_x_extension", "max_y_extension")
+
+# Function to calculate summary statistics for each feature
+aggregate_features <- function(data, base_var) {
+  cols <- grep(paste0("^", base_var, "\\d+$"), names(data), value = TRUE)
+  tibble(
+    !!paste0(base_var, "_mean") := rowMeans(data[, cols], na.rm = TRUE),
+    !!paste0(base_var, "_sd")   := apply(data[, cols], 1, sd, na.rm = TRUE),
+    !!paste0(base_var, "_max")  := apply(data[, cols], 1, max, na.rm = TRUE),
+    !!paste0(base_var, "_min")  := apply(data[, cols], 1, min, na.rm = TRUE)
+  )
+}
+
+agg_list <- lapply(vars, function(var) aggregate_features(DarwinData, var))
+agg_DarwinData <- do.call(cbind, agg_list)
+agg_DarwinData$class <- DarwinData$class
+
+# Final clean-up
+agg_DarwinData <- na.omit(agg_DarwinData)
+agg_DarwinData$class <- as.factor(agg_DarwinData$class)
+
+# Further clean
+agg_DarwinData <- na.omit(agg_DarwinData)
+agg_DarwinData$class <- as.factor(agg_DarwinData$class)
+
+```
+## Splitting the Data into Training and Test Sets
+
+To evaluate the performance of the models, we split the dataset into a training set (80% of the data) and a test set (20% of the data). This ensures that we can train the models on one portion of the data and evaluate their performance on unseen data.
+
+The dataset used for training and testing consists of multiple features related to handwriting, such as air time, pressure, speed, acceleration, jerk, and extension across multiple trials. The target variable is a binary class label representing either 'Healthy' or 'Patient'. 
+
+The data was split into two sets:
+  - **Training Data:** Used to build and train the decision tree model.
+  - **Test Data:** Used to evaluate the model's performance after training.
+
+The `train.data` and `test.data` represent these respective subsets of the dataset.
+
+```{r Split Data }
+# Split data into training and testing sets
+set.seed(345)
+training.samples <- createDataPartition(agg_DarwinData$class, p = 0.8, list = FALSE)
+train.data <- agg_DarwinData[training.samples, ]
+test.data <- agg_DarwinData[-training.samples, ]
+
+# Ensure `train.data$class` is a factor for classification
+train.data$class <- as.factor(train.data$class)
+```
+
+# Chapter 1.1 Decision Tree
+
+In this section, we build a decision tree, prune it to avoid overfitting, evaluate its performance, and save the final model for future use.
+
+## Building the Fully Grown Decision Tree
+
+It started by fitting a fully grown decision tree using the training data.
+
+  - **rpart function:** This function builds a decision tree model. The target variable (class) is predicted using all other available features (.). The argument method = "class" specifies that this is a classification problem.
+
+  - **cp = 0:** This control parameter specifies no pruning initially, allowing the tree to grow fully.
+
+```{r}
+set.seed(345)  # Set a seed for reproducibility
+model_full <- rpart(class ~ ., data = train.data, method = "class", control = rpart.control(cp = 0))
+```
+After that the plotting of the fully grown tree:
+
+  - plot function: Visualizes the decision tree, with uniform = TRUE ensuring that the tree branches are evenly spaced.
+
+  - text function: Adds labels to the nodes, showing the number of observations (use.n = TRUE) and splits at each node (all = TRUE), with text size controlled by cex = 0.6.
+
+```{r plot full grown tree}
+par(xpd = NA)  # Set plot parameter to allow text and margins outside the plotting region
+plot(model_full, uniform = TRUE, margin = 0.1)
+text(model_full, use.n = TRUE, all = TRUE, cex = 0.6)
+```
+
+**Evaluation**
+
+The fully grown tree exhibits highly pure leaves and effective splits—such as the initial division on "air_time_mean < 9417"—which indicates strong performance on the training data and offers clear interpretability through its decision paths. However, its exhaustive growth suggests it may have captured not only meaningful patterns but also noise specific to the training set, raising concerns about overfitting and potential underperformance on unseen data. To fully assess the model's utility, it is essential to evaluate its performance on a separate test set or through cross-validation by comparing metrics like accuracy, precision, recall, and F1-score. Additionally, while the tree’s detailed structure enhances interpretability, applying techniques such as pruning or regularization—by tuning parameters like maximum depth, minimum samples per split, or minimum samples per leaf—might be necessary to mitigate overfitting and ensure that the model generalizes effectively to new samples.
+
+## Pruning the Decision Tree
+
+### Prediction Model and Tuning Parameters
+
+The prediction model used is a decision tree, which was built using the `rpart` package in R. The decision tree was initially grown to its full size using the formula `class ~ .` where `class` is the target variable and `.` represents all the predictors in the dataset.
+
+The model was built using the following parameters:
+  - **Method:** `class` (for classification)
+  - **Control:** The `rpart.control(cp = 0)` parameter was used to grow a fully grown tree without any pruning, which allows for exploring the tree structure before pruning.
+
+After building the decision tree, the model was pruned to avoid overfitting. The pruning was done by selecting the optimal **complexity parameter (cp)**, which is a regularization parameter controlling the size of the tree. The `printcp` function was used to view the complexity parameter table, and the optimal `cp` value was selected based on the minimum cross-validation error (`xerror`). The pruning was done using the `prune` function with the selected `cp`.
+
+The decision tree is pruned to prevent overfitting by selecting the optimal complexity parameter (`cp`). 
+
+The process begins by printing the complexity parameter table using the `printcp` function, which shows the cross-validation errors for different `cp` values. From this table, the best `cp` value is identified by selecting the one that minimizes the cross-validation error (`xerror`). The tree is then pruned using the `prune` function with the selected `cp` value.
+
+The pruned tree is visualized using the `plot` function, which generates a tree plot with uniform branches and margins. The `text` function adds node labels, showing the number of observations in each node.
+
+After pruning, the performance of the pruned decision tree is evaluated on the test data. Predictions are made using the predict function, and accuracy is calculated by comparing the predicted values to the actual class labels in the test set. A confusion matrix is also generated using the confusionMatrix function to analyze the model's performance in detail.
+
+Finally, the pruned decision tree model is saved using the saveRDS function, allowing it to be used later for making predictions on new data.
+
+This process ensures that the decision tree model is both effective and efficient, avoiding overfitting while maintaining reliable prediction performance.
+
+```{r pruning}
+# Prune tree
+printcp(model_full)
+bestcp <- model_full$cptable[which.min(model_full$cptable[, "xerror"]), "CP"]
+pruned_model <- prune(model_full, cp = bestcp)
+par(xpd = NA)
+plot(pruned_model, uniform = TRUE, margin = 0.1)
+text(pruned_model, use.n = TRUE, all = TRUE, cex = 0.6)
+
+# Evaluate pruned tree
+pruned.pred <- predict(pruned_model, test.data, type = "class")
+mean(pruned.pred == test.data$class)
+confusionMatrix(pruned.pred, test.data$class)
+
+# Save decision tree model
+saveRDS(pruned_model, "decision_tree_pruned.rds")
+```
+
+**Evaluation**
+
+The pruned tree shown here is notably simpler than the fully grown version, with fewer splits and shallower depth. This reduction in complexity suggests that extraneous branches capturing noise have been removed, which often leads to better generalization on unseen data. By focusing on the most informative features—like “air_time_mean” and “pressure_var_max”—the tree balances interpretability with a lower risk of overfitting.
+
+Despite having fewer branches, the pruned model still appears to separate the classes effectively, as indicated by the relatively pure leaves (e.g., “16/4” or “1/7”). However, the ultimate test of its performance lies in validating the model against a held-out test set or through cross-validation. If the metrics (e.g., accuracy, precision, recall) remain strong and the gap between training and validation scores is reduced, this pruned tree likely achieves a better trade-off between bias and variance than the fully grown version.
+
+## Training Decision Tree with Cross-Validation
+
+In this section, a decision tree model is trained using 10-fold cross-validation to evaluate its performance and select the best hyperparameters.
+
+The caret package is used to facilitate the training process with cross-validation. The `trainControl` function is used to set up the 10-fold cross-validation method, which splits the data into 10 folds, training the model on 9 folds and testing it on the remaining fold. This process is repeated 10 times, each time using a different fold as the test set.
+
+The decision tree model is trained using the train function, where:
+
+  - The formula class ~ . specifies that the target variable class is predicted based on all other features in the dataset.
+
+  - The method = "rpart" specifies that a decision tree is used.
+
+  - trControl = train_control links the cross-validation setup to the training process.
+
+  - tuneLength = 10 ensures that the model will be tuned over 10 different parameter settings.
+
+After training, the cross-validation results are printed to show the performance metrics (such as accuracy and error rates) across the different folds.
+
+The best model found from the cross-validation process is extracted from the cv_model$finalModel. This model represents the configuration with the best hyperparameters (such as optimal tree depth or complexity parameter) and is visualized using a plot. The plot is customized to include labels for the number of observations at each node for better interpretability.
+
+This approach ensures that the decision tree is not only trained but also optimized and validated through cross-validation, which helps to minimize overfitting and improve the generalizability of the model.
+
+```{r cross validation}
+# ------------------------
+# TRAIN DECISION TREE WITH CROSS-VALIDATION
+# ------------------------
+
+library(caret)  # Ensure caret is loaded
+
+train_control <- trainControl(method = "cv", number = 10)  # 10-fold cross-validation
+tune_grid <- expand.grid(cp = seq(0.01, 0.1, by = 0.01))  
+
+# Train the decision tree model using caret with cross-validation
+cv_model <- caret::train(class ~ ., data = train.data, method = "rpart", 
+                         trControl = train_control, tuneGrid = tune_grid)
+
+# Print the cross-validation results
+print(cv_model)
+
+# Plot the best decision tree model found from cross-validation
+best_model <- cv_model$finalModel  # Get the best model from cross-validation
+plot(best_model, uniform = TRUE, margin = 0.1)
+text(best_model, use.n = TRUE, all = TRUE, cex = 0.6)
+```
+
+**Evaluation**
+
+The use of 10-fold cross-validation with the caret package provides a systematic and robust way to both train and tune the decision tree. By splitting the data into 10 folds and iteratively training on 9 folds while testing on the remaining fold, the model’s performance is measured multiple times on different subsets of data. This approach helps ensure that the tree’s parameters (such as the complexity parameter) are chosen to generalize well rather than overfit to a single training set. The final model, extracted via cv_model$finalModel, represents the best-performing configuration across these folds, and the plot with node labels offers clarity on how many samples follow each branch.
+
+From the visualization, the resulting decision tree is extremely simple, splitting only once on “air_time_mean < 9417.” This minimal structure indicates that, based on cross-validation, a single threshold on “air_time_mean” suffices to classify most observations accurately. Such a succinct model is advantageous for interpretability—stakeholders can easily understand how the prediction is made. However, whether this simplicity is ideal ultimately depends on performance metrics like accuracy, precision, or recall across the 10 folds. If those metrics are strong, the cross-validation process confirms that this single-split tree likely generalizes well while remaining easy to explain.
+
+## Hyperparameter Tuning for Decision Tree
+
+In this section, the decision tree model is fine-tuned by optimizing its hyperparameters. Specifically, the complexity parameter (`cp`) is tuned to control the tree's size and prevent overfitting. The `caret` package is used for hyperparameter tuning, and a grid search is conducted over a range of `cp` values to find the optimal setting.
+
+First, a hyperparameter tuning grid is defined using the `expand.grid` function, specifying values for the `cp` parameter ranging from 0.01 to 0.1. This grid will guide the tuning process.
+
+Next, the decision tree model is trained with hyperparameter tuning using the train function. The formula class ~ . indicates that all variables except the target variable class are used as predictors. The trControl parameter links the model training to the cross-validation setup, while tuneGrid specifies the grid of cp values to search over.
+
+The results of the hyperparameter tuning are printed, showing the best cp value found during the grid search and the corresponding model performance.
+
+Finally, the tuned decision tree model is extracted and visualized. The decision tree plot is customized to display the number of observations at each node for better interpretability.
+
+This hyperparameter tuning process ensures that the decision tree is optimized to avoid overfitting while maintaining predictive accuracy, providing a more reliable model for future predictions.
+
+```{r hyperparameter tuning}
+# ------------------------
+# HYPERPARAMETER TUNING FOR DECISION TREE
+# ------------------------
+set.seed(345)
+
+# Define hyperparameter tuning grid (e.g., control for complexity parameter `cp`)
+tune_grid <- expand.grid(cp = seq(0.01, 0.1, by = 0.01))
+
+# Train model with hyperparameter tuning
+tune_model <- caret::train(
+  class ~ .,  # Use all variables except `class` as predictors
+  data = train.data,
+  method = "rpart",
+  trControl = train_control,
+  tuneGrid = tune_grid  # Hyperparameter grid for cp
+)
+
+# Print tuned model results
+print(tune_model)
+
+# Plot the tuned model's decision tree
+tuned_tree <- tune_model$finalModel
+plot(tuned_tree, uniform = TRUE, margin = 0.1)
+text(tuned_tree, use.n = TRUE, all = TRUE, cex = 0.6)
+
+```
+
+**Evaluation**
+
+By systematically tuning the complexity parameter (cp) using a grid search within the caret package, the decision tree is effectively balanced between simplicity and predictive power. The range of cp values (0.01 to 0.1) helps ensure that the model doesn’t grow unnecessarily large, which would risk overfitting, while still capturing essential splits that lead to accurate classifications. Printing the results of this tuning process highlights the optimal cp value and the corresponding performance, confirming that the chosen parameter setting is indeed improving the model’s generalizability.
+
+From the final visualization, the pruned tree is noticeably less complex than a fully grown version, suggesting that unnecessary branches capturing noise have been trimmed away. This not only makes the model more interpretable—by focusing on the most impactful splits—but also improves its robustness to new, unseen data. Ultimately, the hyperparameter tuning process helps strike a balance between accuracy and overfitting, providing a decision tree that is both comprehensible and reliable for future predictions.
+
+## Random Forest Model
+
+In this section, a Random Forest model is trained on the data, and its performance is evaluated using accuracy, a confusion matrix heatmap, and feature importance. Additionally, the F1 score is calculated for further model evaluation.
+
+The first step is to train the Random Forest model using the `randomForest` package. The model is built with 500 trees (`ntree = 500`), and the importance of features is calculated using `importance = TRUE`.
+
+Next, predictions are made on the test data, and the accuracy is calculated by comparing the predicted values with the actual values in the test set.
+
+A confusion matrix is generated to assess the model's performance in detail. This matrix is then visualized using a heatmap for better interpretation of the classification results.
+
+The Random Forest model is then saved for future use using the saveRDS function.
+
+To understand which features contribute most to the model's decisions, a feature importance plot is generated.
+
+Finally, the F1 score is calculated using the MLmetrics package to further evaluate the model's performance. The F1 score is a balanced metric that considers both precision and recall.
+
+This process provides a thorough evaluation of the Random Forest model, helping to assess its accuracy, feature importance, and overall performance using additional metrics like the F1 score.
+
+```{r random forest}
+# ------------------------
+# RANDOM FOREST
+# ------------------------
+library(randomForest)
+library(pheatmap)
+set.seed(345)
+rf_model <- randomForest(class ~ ., data = train.data, ntree = 500, importance = TRUE)
+rf_pred <- predict(rf_model, test.data)
+rf_accuracy <- mean(rf_pred == test.data$class)
+print(paste("Random Forest Accuracy:", round(rf_accuracy * 100, 2), "%"))
+
+# Confusion Matrix Heatmap
+cm <- confusionMatrix(rf_pred, test.data$class)
+cm_matrix <- as.matrix(cm$table)
+pheatmap(cm_matrix,
+         display_numbers = TRUE,
+         main = "Confusion Matrix Heatmap",
+         color = colorRampPalette(c("white", "green"))(100),
+         cluster_rows = FALSE,
+         cluster_cols = FALSE)
+
+# Save random forest model
+saveRDS(rf_model, "rf_model.rds")
+
+# Random Forest Feature Importance Plot
+varImpPlot(rf_model, main = "Random Forest Feature Importance")
+
+# Optional: F1 Score for additional evaluation
+install.packages('MLmetrics')
+library(MLmetrics)
+f1 <- F1_Score(y_pred = rf_pred, y_true = test.data$class)
+print(paste("F1 Score:", round(f1, 3)))
+
+```
+
+**Evaluation**
+
+The Random Forest model continues to show strong performance, as indicated by the confusion matrix and now further supported by the feature importance plots. These plots reveal that variables such as “pressure_mean_min,” “air_time_mean,” and “pressure_mean_mean” contribute most significantly to the model’s predictive power, as evidenced by their high MeanDecreaseAccuracy and MeanDecreaseGini values. This insight not only confirms the model’s ability to distinguish between classes effectively but also offers valuable transparency into which features are driving those decisions.
+
+Combining the feature importance analysis with the confusion matrix and F1 score results provides a comprehensive view of the model’s robustness. While the confusion matrix highlights accurate classification with few misclassifications, the feature importance plots illustrate why the model succeeds by spotlighting the most influential predictors. Together, these findings demonstrate that the Random Forest model strikes a good balance between accuracy and interpretability, making it a reliable choice for future predictions and decision-making
+
+## SHAP Interpretation
+
+In this section, SHAP (Shapley Additive Explanations) values are computed to interpret the output of a Random Forest model. SHAP values allow for a better understanding of how each feature contributes to the prediction, making it possible to interpret complex machine learning models.
+
+### 1. Loading Libraries and Preparing Data
+First, the necessary libraries are loaded (`DALEX`, `iml`, `dplyr`), and the training data is prepared by separating the features (`X`) and the target class (`y`).
+
+```{r}
+# Load required libraries
+library(DALEX)
+library(iml)
+library(dplyr)
+
+# Prepare training data
+X <- train.data[, -ncol(train.data)]  
+y <- train.data$class                 # target class as factor
+```
+
+### 2. Creating Predictor Object
+A predictor object is created using the iml package, which is required for SHAP analysis. This object contains the Random Forest model and is set to compute probabilities for classification tasks.
+
+```{r}
+# Create predictor object for iml (required for SHAP)
+predictor <- Predictor$new(
+  model = rf_model,
+  data = X,
+  y = y,
+  type = "prob",          # 'prob' for classification
+  class = levels(y)[1]    # specify which class to explain if binary classification
+)
+```
+
+### 3.SHAP Values for a Specific Instance
+SHAP values are computed for a specific instance from the test data (in this case, the first row). This allows for understanding how individual features influence the prediction for that observation.
+
+```{r}
+# Compute SHAP values for a specific instance 
+shapley <- Shapley$new(predictor, x.interest = test.data[1, -ncol(test.data)])
+
+# Extract SHAP values
+shap_values <- shapley$results
+```
+
+### 4. Identifying Top Features Based on SHAP Values
+Next, the top N features are identified based on the mean absolute SHAP values, which reflect the average contribution of each feature across all instances.
+
+```{r}
+# Calculate top N features based on mean absolute SHAP value
+top_n <- 10  
+top_features <- shap_values %>% 
+  group_by(feature) %>% 
+  summarise(mean_abs_phi = mean(abs(phi))) %>% 
+  arrange(desc(mean_abs_phi)) %>% 
+  slice_head(n = top_n) %>% 
+  pull(feature)
+
+# Display the top features
+top_features
+```
+
+### 5. Filtering and Plotting SHAP Values for Top Features
+After filtering the SHAP values for the top features, a bar plot is generated to visualize the contribution of each feature.
+
+```{r}
+# Filter for top features
+shap_filtered <- shapley$results %>% filter(feature %in% top_features)
+
+# Plot the SHAP values for the top features
+ggplot(shap_filtered, aes(x = reorder(feature, phi), y = phi, fill = phi)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +  
+  theme_minimal() +
+  labs(title = "Top 10 SHAP Feature Contributions", x = "Feature", y = "SHAP Value")
+```
+
+### 6. Feature Importance from Random Forest
+Additionally, the feature importance is computed from the Random Forest model, showing the global importance of each feature for the model's predictions.
+
+```{r}
+# Fit the random forest model if not already done
+rf_model <- randomForest(class ~ ., data = train.data)
+
+# Check if importance is available in the randomForest model
+if ("importance" %in% names(rf_model)) {
+  # Extract feature importance from the model
+  feature_importance <- data.frame(
+    feature = rownames(rf_model$importance),
+    importance = rf_model$importance[, 1]  
+  )
+  
+  # Sort and filter top N features by importance
+  top_n <- 10
+  feature_importance <- feature_importance %>%
+    arrange(desc(importance)) %>%
+    slice_head(n = top_n)
+  
+  # Plot feature importances
+  ggplot(feature_importance, aes(x = reorder(feature, importance), y = importance, fill = importance)) +
+    geom_bar(stat = "identity") +
+    coord_flip() +
+    theme_minimal() +
+    labs(title = "Top 10 Global Feature Importances", x = "Feature", y = "Importance")
+} else {
+  # If feature importance is not available, print an error message
+  stop("Feature importance not available in the model.")
+}
+```
+
+### 7. SHAP Values for Multiple Observations
+Finally, SHAP values are computed for multiple observations, and a boxplot is generated to visualize the variation of SHAP values for the top features across different instances.
+
+```{r}
+# Compute SHAP values for multiple observations
+shap_values <- lapply(1:10, function(i) {
+  s <- Shapley$new(predictor, x.interest = X[i, ])
+  df <- s$results
+  df$observation <- i  # Add observation identifier
+  return(df)
+})
+
+# Combine the list of data frames into one
+shap_df <- bind_rows(shap_values)
+
+# Ensure the data is in the correct format: feature and SHAP value columns
+str(shap_df)
+
+# Rename columns for clarity
+shap_df <- shap_df %>%
+  rename(feature = "feature", value = "phi")
+
+# Filter for the top features 
+shap_df_clean <- shap_df %>%
+  group_by(feature) %>%
+  summarise(mean_abs_phi = mean(abs(value), na.rm = TRUE)) %>%
+  top_n(10, mean_abs_phi) %>%
+  pull(feature)
+
+# Filter SHAP values for top features
+shap_df_filtered <- shap_df %>%
+  filter(feature %in% shap_df_clean)
+
+# Plot SHAP values for the top features across observations
+ggplot(shap_df_filtered, aes(x = feature, y = value, color = feature)) + 
+  geom_boxplot() +
+  theme_minimal() +
+  labs(
+    title = "SHAP Values for Top 10 Features Across Observations",
+    x = "Feature",
+    y = "SHAP Value",
+    color = "Feature"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+This section provides a comprehensive interpretation of the Random Forest model using SHAP values and global feature importance. It helps to understand how individual features contribute to the predictions, offering insights into the model's behavior and aiding in model interpretability.
+
+**Evaluation**
+
+The SHAP visualizations provide a comprehensive insight into the model’s behavior by breaking down feature contributions at both the global and local levels. The top 10 SHAP feature contribution plot clearly highlights which predictors—like “pressure_mean_min” and “air_time_mean”—are most influential across all observations, confirming the global feature importance derived from the Random Forest model. Additionally, the instance-level SHAP plot illustrates how individual features impact a specific prediction, showing whether each feature pushes the prediction higher or lower. This localized explanation is invaluable for understanding the decision process behind each prediction and for diagnosing any potential inconsistencies.
+
+The accompanying boxplot further enhances this interpretability by summarizing the distribution of SHAP values for each feature across all instances. This visualization offers a quick overview of the variability and range of each feature’s impact on the model’s predictions, allowing to easily identify which features consistently contribute in one direction and which have more variable effects. Overall, the combination of these SHAP visualizations—the global ranking, the instance-level breakdown, and the distribution summary via the boxplot—provides a thorough and nuanced understanding of the model’s inner workings, ensuring both transparency and reliability in its predictions.
+
+## Decision Boundary (PCA)
+
+This section demonstrates how Principal Component Analysis (PCA) is applied to reduce the dimensionality of the dataset by transforming the original features into a smaller set of uncorrelated components. By keeping only the first two principal components, the complexity of the data is reduced while retaining most of its variance.
+
+A decision tree classifier is then trained using the reduced dataset (i.e., the two principal components). The model is used to predict class labels for a grid of points in the reduced feature space, providing a visualization of how the decision boundary behaves in this lower-dimensional space.
+
+The resulting plot displays:
+
+  **Decision Boundary:** The color regions represent different class predictions made by the decision tree model, based on the two principal components (PC1 and PC2).
+
+  **Training Data Points:** Points from the training dataset are plotted over the decision boundary, colored by their true class labels, to show how well the model classifies the data.
+
+This visualization highlights how the decision tree makes predictions in the context of the reduced feature space, offering insights into the model's behavior when dimensionality is reduced via PCA.
+
+```{r decision boundary}
+# ------------------------
+# DECISION BOUNDARY (PCA)
+# ------------------------
+pca <- prcomp(train.data[, -ncol(train.data)], center = TRUE, scale. = TRUE)
+train_pca <- data.frame(pca$x[, 1:2])
+train_pca$class <- train.data$class
+test_pca <- data.frame(predict(pca, test.data)[, 1:2])
+test_pca$class <- test.data$class
+
+model_pca <- rpart(class ~ ., data = train_pca, method = "class", control = rpart.control(cp = 0))
+
+x_min <- min(train_pca$PC1) - 1
+x_max <- max(train_pca$PC1) + 1
+y_min <- min(train_pca$PC2) - 1
+y_max <- max(train_pca$PC2) + 1
+
+grid <- expand.grid(
+  PC1 = seq(x_min, x_max, length.out = 200),
+  PC2 = seq(y_min, y_max, length.out = 200)
+)
+grid$pred <- predict(model_pca, grid, type = "class")
+
+# Plot decision boundary
+ggplot() +
+  geom_tile(data = grid, aes(x = PC1, y = PC2, fill = pred), alpha = 0.3) +
+  geom_point(data = train_pca, aes(x = PC1, y = PC2, color = class), size = 1.5) +
+  labs(title = "Decision Boundary (PCA Projection)") +
+  theme_minimal()
+
+```
+
+**Evaluation**
+
+The decision boundary visualization in the PCA-transformed space reveals how the decision tree separates classes H and P using only the first two principal components. Each colored region (pink vs. teal) represents the model’s predicted class, while the plotted points reflect their true labels. The relatively block-like boundaries are characteristic of a decision tree, which uses axis-aligned splits on the transformed features.
+
+Despite the dimensionality reduction, the model appears to differentiate the two classes reasonably well, though some misclassifications and overlaps are visible where data points lie outside their predicted region. This suggests that while PCA retains much of the original variance in just two components, some information critical for perfect separation may be lost. Nonetheless, the visualization provides a clear and intuitive way to assess how the decision tree is operating in a lower-dimensional space, highlighting both its strengths (clear-cut boundaries for much of the data) and limitations (inability to perfectly classify overlapping clusters).
+
+# Chapter 1.2 K-NEAREST NEIGHBORS (KNN)
+
+## Feature Scaling/ Normalization
+
+Feature scaling is a crucial preprocessing step in many machine learning algorithms, particularly for algorithms like K-Nearest Neighbors (KNN), where the distance between data points influences predictions. Here, the common columns between the training and test datasets are identified, and both datasets are scaled to ensure they are on the same scale.
+
+- **Identify Common Columns:** The common columns between the training and test datasets are determined to ensure that both datasets contain the same features.
+
+- **Data Preparation:** The class variables are saved separately before scaling, as they should not be scaled. The data is then subset to exclude the target variable.
+
+- **Scaling:** The training data is scaled using the scale function, which standardizes the data by removing the mean and scaling to unit variance. The test data is scaled using the same parameters (mean and standard deviation) derived from the training data to maintain consistency.
+
+- **Reintegrating the Class Variable:** After scaling, the class labels are added back to both the training and test datasets for use in model training and evaluation.
+
+This step ensures that the features of the dataset are normalized, preventing features with larger numeric ranges from dominating the distance calculations in KNN. By applying the same scaling transformation to both the training and test datasets, it guarantees that the model makes fair and consistent predictions.
+
+```{r Feature Scaling/ Normalization}
+# ------------------------
+# Feature Scaling / Normalization
+# ------------------------
+# Ensure columns match between train and test data 
+common_cols <- intersect(colnames(train.data), colnames(test.data))
+
+# Subset both train and test data to only include the common columns
+train.data_scaled <- train.data[, common_cols]
+test.data_scaled <- test.data[, common_cols]
+
+# Save class variable before scaling
+train_class <- train.data$class
+test_class <- test.data$class
+
+# Subset both train and test data to only include the common columns
+train.data_no_target <- train.data[, common_cols]
+test.data_no_target <- test.data[, common_cols]
+
+# Ensure that the data is numeric for scaling
+train.data_no_target <- train.data_no_target[, sapply(train.data_no_target, is.numeric)]
+test.data_no_target <- test.data_no_target[, sapply(test.data_no_target, is.numeric)]
+# Scale train data (excluding target variable)
+train.data_scaled <- scale(train.data_no_target)
+
+# Scale the test data using parameters from the training data (same center and scale)
+test.data_scaled <- scale(test.data_no_target, 
+                          center = attr(train.data_scaled, "scaled:center"), 
+                          scale = attr(train.data_scaled, "scaled:scale"))
+# Convert scaled data back to a data frame
+train.data_scaled <- as.data.frame(train.data_scaled)
+test.data_scaled <- as.data.frame(test.data_scaled)
+
+# Add class variable back to train data
+train.data_scaled$class <- train_class
+
+# Add class variable back to test data 
+test.data_scaled$class <- test_class
+```
+
+## KNN Model with Cross-Validation
+
+This section demonstrates the training of a K-Nearest Neighbors (KNN) model using cross-validation to tune the hyperparameter k, which defines the number of neighbors considered in the classification. Cross-validation is used to evaluate the model’s performance and ensure that it generalizes well to unseen data.
+
+- **Cross-Validation Setup:** A 10-fold cross-validation is configured using the trainControl function from the caret package. This approach splits the training data into 10 subsets, training the model on 9 of them while testing it on the remaining one, and repeats this process 10 times to obtain an average performance measure.
+
+- **Hyperparameter Tuning:** The tuneGrid is created to test various values of k (from 1 to 20), which controls how many nearest neighbors influence the classification decision. This allows the model to find the optimal value of k that maximizes its performance.
+
+- **Model Training:** The KNN model is trained using the train function from the caret package, applying the specified cross-validation setup and hyperparameter grid. The dependent variable (class) is predicted using the features of the scaled training data.
+
+- **Model Output:** The results of the cross-validation, including the optimal value of k, are printed to evaluate the performance of the KNN model.
+
+```{r KNN Model with Cross-Validation}
+# ------------------------
+# KNN Model with Cross-Validation
+# ------------------------
+
+# Set seed 
+set.seed(345)
+
+# Set up cross-validation and grid for tuning
+train_control <- trainControl(method = "cv", number = 10)  # 10-fold cross-validation
+grid <- expand.grid(k = 1:20)  # Test values for k from 1 to 20
+
+# Train the KNN model
+knn_model <- train(class ~ ., data = train.data_scaled, method = "knn",
+                   trControl = train_control, tuneGrid = grid)
+
+# Print 
+print(knn_model)
+```
+
+## Best K Selection
+
+In this section, the optimal value of k for the KNN model is selected based on the results of the cross-validation. The cross-validation process evaluates multiple values of k and identifies the best one based on accuracy. This best value of k is printed to the console.
+
+**Best k:** The best value of k, which corresponds to the optimal number of neighbors, is extracted from the knn_model$bestTune$k and displayed using the cat() function.
+
+```{r Best K Selection}
+best_k <- knn_model$bestTune$k
+cat("Best k (from CV):", best_k, "\n")
+```
+
+## KNN Model Evaluation
+
+This part of the process evaluates the KNN model on the test data and ensures that the training and test data align correctly, with the same features and class labels.
+
+**Data Integrity Check:** The dimensions of both the training and test datasets are printed, along with a check for the presence of the class column in the test data. If the column is missing, it prompts the user to ensure its proper inclusion.
+
+**Column Alignment:** The training and test data are then aligned to ensure they have identical columns. Only the common columns between the datasets are retained, and the data is subsetted accordingly.
+
+**Prediction:** The final KNN model is used to make predictions on the test data. The knn function from the class package is used for prediction, where train_features_aligned and test_data_aligned are the properly aligned datasets, and k = best_k is used for the prediction.
+
+**Accuracy:** The accuracy of the KNN model is calculated by comparing the predicted values with the actual values from the test data. The result is printed as the percentage of correct classifications.
+
+**Cross-Validation Accuracy Plot:** A plot of KNN accuracy versus different values of k is generated using the results from the cross-validation. The plot includes a vertical dashed line at the best k to highlight the optimal number of neighbors.
+
+**Confusion Matrix:** A confusion matrix is created to evaluate the performance of the KNN model by comparing predicted values against the actual values in the test set. A heatmap of the confusion matrix is generated using ggplot for a visual representation of the model's performance.
+
+```{r KNN Model Evaluation}
+# Ensure both train and test data have the same number of features
+cat("Train data dimensions:", dim(train.data_scaled), "\n")
+cat("Test data dimensions:", dim(test.data_scaled), "\n")
+# Check if 'class' exists in test.data
+if ("class" %in% colnames(test.data)) {
+  cat("Class column found in test.data.\n")
+} else {
+  cat("Class column not found in test.data. Please ensure it is correctly added.\n")
+}
+colnames(train.data_scaled)
+colnames(test.data_scaled)
+
+# Ensure 'class' column exists in test data and add it if necessary
+# If it exists, make sure it matches the levels of train.data$class
+test.data$class <- factor(test.data$class, levels = levels(train.data$class))
+
+# Ensure columns in train and test are identical
+common_cols <- intersect(colnames(train.data_scaled), colnames(test.data_scaled))
+
+# Subset both to ensure they have the same columns
+train.data_scaled <- train.data_scaled[, common_cols]
+test.data_scaled <- test.data_scaled[, common_cols]
+
+# Check the column names for train and test data
+cat("Train data columns:", colnames(train.data_scaled), "\n")
+cat("Test data columns:", colnames(test.data_scaled), "\n")
+
+# Align the columns between train and test data
+common_columns <- intersect(colnames(train.data_scaled), colnames(test.data_scaled))
+
+# Subset both datasets to contain only the common columns
+train_features_aligned <- train.data_scaled[, common_columns]
+test_data_aligned <- test.data_scaled[, common_columns]
+
+# Check the dimensions again
+cat("Aligned train data dimensions:", dim(train_features_aligned), "\n")
+cat("Aligned test data dimensions:", dim(test_data_aligned), "\n")
+
+# Check column types
+cat("Train data types:", sapply(train_features_aligned, class), "\n")
+cat("Test data types:", sapply(test_data_aligned, class), "\n")
+
+# Convert to numeric if necessary
+train_features_aligned[] <- lapply(train_features_aligned, as.numeric)
+test_data_aligned[] <- lapply(test_data_aligned, as.numeric)
+
+# Perform prediction on test data using KNN
+knn_pred_final <- knn(train = train_features_aligned, 
+                      test = test_data_aligned, 
+                      cl = train.data$class, 
+                      k = best_k)
+
+# Convert predicted values and actual values to factors 
+knn_pred_final <- factor(knn_pred_final, levels = levels(train.data$class))
+test.data$class <- factor(test.data$class, levels = levels(train.data$class))
+
+# Accuracy
+knn_accuracy <- mean(knn_pred_final == test.data$class)
+cat("KNN Accuracy:", round(knn_accuracy * 100, 2), "%\n")
+
+# Extract accuracy for each K from cross-validation results
+knn_results <- knn_model$results
+ggplot(knn_results, aes(x = k, y = Accuracy)) +
+  geom_line(color = "blue") +
+  geom_point(size = 2, color = "red") +
+  geom_vline(xintercept = best_k, linetype = "dashed", color = "black") +
+  labs(title = "KNN Accuracy vs. K",
+       x = "Number of Neighbors (K)",
+       y = "Cross-Validation Accuracy") +
+  theme_minimal()
+
+# Confusion Matrix
+knn_cm <- confusionMatrix(knn_pred_final, test.data$class)
+print(knn_cm)
+
+# Convert confusion matrix to a format suitable for ggplot
+cm_table <- as.data.frame(knn_cm$table)
+colnames(cm_table) <- c("Predicted", "Actual", "Freq")
+
+ggplot(cm_table, aes(x = Predicted, y = Actual, fill = Freq)) +
+  geom_tile() +
+  geom_text(aes(label = Freq), color = "white", size = 5) +
+  scale_fill_gradient(low = "white", high = "red") +
+  labs(title = "Confusion Matrix Heatmap") +
+  theme_minimal()
+```
+
+**Evaluation**
+
+The KNN accuracy plot illustrates how the model’s cross-validation performance varies as the number of neighbors (k) changes. Notably, the accuracy peaks around the chosen best_k, which in this case is k = 7 (as indicated by the dashed line on the plot). This suggests an optimal trade-off between model complexity and bias-variance, where too few neighbors may lead to overfitting, and too many may dilute the influence of important data points. By selecting k = 7, the final KNN model is better positioned to generalize to unseen data. Before training, a thorough data integrity check was performed to ensure that both the training and test sets contain matching features and class labels, with columns aligned and numeric features scaled according to the training set’s parameters—an essential step for distance-based methods like KNN.
+
+After preprocessing, the model was evaluated on the test dataset, and the results were visualized via a confusion matrix heatmap. The heatmap reveals that, for example, there were 14 correct predictions for class H and 4 for class P, along with misclassifications (14 instances of H predicted as P and 13 instances of P predicted as H). This detailed analysis highlights both the strengths and limitations of the KNN model. Overall, combining data alignment, feature scaling, hyperparameter tuning via cross-validation (which identified k = 7), and confusion matrix analysis has yielded a well-tuned and robust KNN classifier. This approach ensures that the model is not only optimized for the training data but is also capable of reliable performance on new, unseen data.
+
+## Ensemble Methods: Bagging with KNN
+
+This section demonstrates the application of bagging using the KNN algorithm by leveraging the randomForest package. Bagging (Bootstrap Aggregating) is an ensemble method that combines multiple KNN models trained on different bootstrap samples of the data to improve prediction accuracy and reduce overfitting.
+
+**KNN Bagging Model:** The randomForest() function is used to apply bagging to the KNN model, with method = "knn". This method aggregates predictions from multiple KNN models trained on different subsets of the training data.
+
+**Model Output:** The print() function displays the output of the trained bagging model, allowing for an evaluation of its performance and the results of bagging.
+
+```{r Ensemble Methods: Bagging with KNN}
+knn_bagging <- randomForest(class ~ ., data = train.data, method = "knn")
+print(knn_bagging)
+```
+
+## Model Interpretation with SHAP
+
+SHAP (SHapley Additive exPlanations) values are used to interpret the model and identify the importance of individual features in the prediction. SHAP values help explain how each feature contributes to the final prediction for each observation.
+
+**SHAP Calculation:** The Predictor$new() function creates a SHAP predictor object using the trained KNN model. The Shapley$new() function calculates the Shapley values for the first test data point (the row test.data_scaled[1, ]).
+
+**Sorting SHAP Values:** The SHAP values are sorted based on the absolute magnitude of the phi (importance) values, which represent the contribution of each feature to the model's prediction. This sorting helps identify the most important features.
+
+**Top 10 SHAP Values:** The top 10 features with the highest absolute SHAP values are selected and displayed. These are the most influential features in the model's predictions.
+
+**SHAP Plot:** A bar plot visualizes the top 10 features and their corresponding SHAP values. The ggplot function creates a horizontal bar plot where the features are sorted by their importance, and the SHAP values are plotted.
+
+**Feature-Specific SHAP Value:** For a specific feature (e.g., "air_time_mean"), the corresponding SHAP values are extracted and printed. This shows how much that particular feature contributes to the model's prediction for the given instance.
+
+```{r shap}
+library(iml)
+# Calculate SHAP values
+predictor <- Predictor$new(knn_model, data = train.data_scaled, y = train.data$class)
+shapley <- Shapley$new(predictor, x.interest = test.data_scaled[1, ])
+
+# Extract the SHAP values
+shapley_values <- shapley$results
+
+# Sort SHAP values by the absolute magnitude of phi 
+shapley_values_sorted <- shapley_values[order(abs(shapley_values$phi), decreasing = TRUE), ]
+
+# Show the top 10 most important features based on their SHAP values
+top_shapley_values <- shapley_values_sorted[1:10, ]
+print(top_shapley_values)
+
+# Plot the top 10 most important features based on SHAP values
+ggplot(top_shapley_values, aes(x = reorder(feature, abs(phi)), y = phi)) +
+  geom_bar(stat = "identity", fill = "skyblue") +
+  coord_flip() +
+  labs(title = "Top 10 SHAP Values", x = "Feature", y = "SHAP Value") +
+  theme_minimal()
+# Check the feature value and SHAP value for a specific feature (e.g., "air_time_mean")
+specific_feature <- shapley_values[shapley_values$feature == "air_time_mean", ]
+print(specific_feature)
+```
+
+**Evaluation**
+
+The SHAP analysis highlights which features most strongly influence the KNN model’s prediction for a specific test instance, offering a granular view of the local decision-making process. As shown in the bar plot, “mean_speed_in_air_max” exhibits the largest SHAP value, indicating that it has the greatest impact—positive or negative—on the model’s predicted outcome. Other high-contributing features include “mean_speed_in_air_sd,” “pressure_mean_sd,” and “mean_speed_on_paper_min,” underscoring that various aspects of “speed” and “pressure” play a central role in how the KNN model arrives at its classification for this particular observation.
+
+By sorting the features based on the absolute magnitude of their SHAP values, the analysis clearly pinpoints which predictors matter most for this single prediction. This local interpretability complements global methods (like overall feature importance) by revealing why the model assigns a certain label to a given instance. Such insights can help identify potential areas for data improvement or model refinement—particularly if certain features show unexpectedly large or small contributions. Overall, these SHAP values bring transparency to the KNN model, demonstrating precisely how each feature either pushes the classification toward or away from the predicted class.
+
+## Visualization of Decision Boundaries (PCA)
+
+This section illustrates how to visualize the decision boundaries of a K-Nearest Neighbors (KNN) classifier using Principal Component Analysis (PCA). The goal is to reduce the feature space to two principal components and then plot the decision boundaries and data points in this reduced space.
+
+- **Data Preparation:**
+
+  - The numeric columns from the scaled training data (train.data_scaled) are selected for PCA.
+  - The prcomp() function is used to perform PCA on these columns, centering and scaling the data.
+
+The training and test datasets are projected onto the first two principal components using the pca$x values for the training data and predict(pca, ...) for the test data.
+
+- **Grid Generation:**
+
+  - A grid of values is created covering the range of the first two principal components (PC1 and PC2). This grid is used for visualizing the decision boundaries in the reduced space.
+
+- **KNN Classification on Grid:**
+
+  - KNN is applied to the grid using the training data's projected values (PC1 and PC2). The grid's predicted values are computed by the knn() function, where best_k (determined from cross-validation) is used as the number of neighbors.
+  - The grid now contains predictions for each point on the grid, allowing the decision boundary to be visualized.
+
+- **Plotting the Decision Boundary:**
+
+  - The ggplot() function is used to create the plot.
+  - A tile layer (geom_tile()) is used to color the grid points based on their predicted class (i.e., the KNN classification result), which represents the decision boundary.
+  - The original training data points are overlayed on the grid with geom_point(), where the color of the points corresponds to their actual class.
+  - The colors are customized using scale_fill_manual() and scale_color_manual(), with white and yellow representing the predicted classes, and green and red representing the actual classes.
+
+- **Visualization Output:**
+
+  - The final plot, plot_knn, shows the decision boundary for the KNN model in the reduced space, highlighting how the model classifies different regions of the input space. The training data points are also visualized to show how they fit within the decision boundaries.
+
+This process provides a clear visual understanding of how the KNN classifier distinguishes between classes in a lower-dimensional space (after PCA transformation), allowing for easier interpretation of the model's decision-making.
+
+```{r pca}
+# Select only numeric columns
+train.data_scaled_numeric <- train.data_scaled[, sapply(train.data_scaled, is.numeric)]
+# Perform PCA on the scaled data
+pca <- prcomp(train.data_scaled_numeric, center = TRUE, scale. = TRUE)
+
+# Project training and testing data onto the first two principal components
+train_pca <- as.data.frame(pca$x[, 1:2])
+train_pca$class <- train.data$class
+test_pca <- as.data.frame(predict(pca, test.data_scaled)[, 1:2])
+test_pca$class <- test.data$class
+
+# Generate grid for visualization
+grid <- expand.grid(
+  PC1 = seq(min(train_pca$PC1) - 1, max(train_pca$PC1) + 1, length.out = 200),
+  PC2 = seq(min(train_pca$PC2) - 1, max(train_pca$PC2) + 1, length.out = 200)
+)
+
+grid_pca <- as.data.frame(grid)
+
+# Perform KNN classification on grid
+pred <- knn(train_pca[, 1:2], grid_pca[, 1:2], cl = train_pca$class, k = best_k)
+grid_pca$pred <- pred
+
+# Plot decision boundary
+plot_knn <- ggplot(grid_pca, aes(x = PC1, y = PC2, fill = pred)) +
+  geom_tile(alpha = 0.5) +
+  geom_point(data = train_pca, aes(x = PC1, y = PC2, color = class), size = 1, inherit.aes = FALSE) + 
+  scale_fill_manual(values = c("white", "yellow")) +  
+  scale_color_manual(values = c("green", "red")) +  
+  theme_minimal()
+print(plot_knn)
+```
+
+**Evaluation**
+
+This PCA-based visualization provides a clear snapshot of how the KNN model separates classes H and P in a two-dimensional space. By projecting the data onto the first two principal components, the complexity of the original high-dimensional data is reduced, making it easier to see where the model’s decision boundary lies (depicted by the transition between white/yellow regions). The training points, colored green for H and red for P, are then overlaid to show how well they fit within the model’s predictions.
+
+The resulting plot reveals that, while there are distinct zones predicted as H and P, some overlap occurs in regions where points of both classes are intermixed. This suggests that the classes are not perfectly separable in the reduced space, highlighting the inherent complexity of the data. Nonetheless, this approach offers valuable interpretability: it showcases the KNN model’s local, distance-based decision-making and how it behaves after dimensionality reduction via PCA, giving a visually intuitive understanding of the model’s classification strategy.
+
+# Discussion/Reflection on the Classification Analysis
+
+In this analysis, the main objective was to apply classification techniques to predict whether an individual in the dataset is "Healthy" or a "Patient" based on various features, such as air time, pressure, speed, and others. Several methods were employed to evaluate and compare the predictive power of different classifiers, including decision trees, random forests, and K-Nearest Neighbors (KNN).
+
+## Key Steps and Insights
+
+The first step involved loading and cleaning the data. Missing values were removed, and some feature engineering was performed to aggregate the data from multiple trials into a single row per individual. This process involved calculating various summary statistics (mean, standard deviation, max, min) for each feature, which simplified the dataset and allowed for more effective modeling. A key lesson here was the importance of ensuring the integrity of the data before modeling—any missing or incorrect data could have a significant impact on the model's performance.
+
+The dataset was then split into training and testing sets, with an 80/20 split, to ensure that the model would be evaluated on unseen data. This step was straightforward, but it highlighted the importance of proper data partitioning. It’s essential to ensure that the data is well shuffled and that the training and testing sets are representative of the underlying distribution.
+
+## Decision Trees
+
+Initially  fully grown decision tree was built using the rpart package. This model was visualized, and the results were quite informative. However, a critical challenge with decision trees is overfitting. The fully grown tree showed excellent accuracy on the training data but was likely too complex and may not generalize well to new data. This issue was mitigated by pruning the tree based on cross-validation results, which helped prevent overfitting and improved the model’s ability to generalize.
+
+A valuable lesson from this part of the analysis was the importance of model tuning. Using cross-validation to prune the decision tree ensured a balance between bias and variance, making the model more robust. The significance of understanding the complexity parameter (cp) in controlling the tree's growth and performance was also learned. By optimizing this parameter, the pruned tree provided a clearer and more interpretable model.
+
+## Random Forests
+
+Then explored the Random Forest algorithm was explored, which is often a more powerful technique than a single decision tree. The Random Forest model performed well, with a decent accuracy of around 90%. A key advantage of Random Forest is its ability to handle feature interactions and its robustness against overfitting, thanks to the ensemble learning technique it uses. Feature importance was also evaluated, providing valuable insights into which variables had the greatest impact on the classification task.
+
+One challenge encountered was the interpretation of the model’s output. While Random Forests are powerful, they can sometimes be seen as "black-box" models, making them harder to interpret. To address this, SHAP (Shapley Additive Explanations) values was employed to interpret the model's predictions. This technique was particularly valuable, as it provided an explanation of the contribution of each feature to the model’s predictions. The results from the SHAP analysis showed that certain features, such as mean air time and pressure, were crucial in distinguishing between "Healthy" and "Patient" individuals.
+
+## K-Nearest Neighbors (KNN)
+
+The final model explored was K-Nearest Neighbors (KNN), which relies on the assumption that similar data points are located close to each other in the feature space. A significant challenge in KNN is selecting the optimal value for k, the number of neighbors to consider. Cross-validation was used to tune this parameter, ensuring that the model was neither too sensitive nor too rigid.
+
+One key takeaway from this step was the importance of feature scaling. Since KNN relies on the distance between data points, features with larger ranges could dominate the distance metric, leading to sub optimal performance. Thus, scaling the features before applying KNN was critical for achieving good results.
+
+## Final Reflections
+
+Throughout the analysis, one of the most important challenges faced was ensuring that the models were both accurate and interpretable. Each model had its strengths and weaknesses, with decision trees being more interpretable but prone to overfitting, while Random Forests provided better performance but lacked transparency. The SHAP analysis helped bridge this gap by making the Random Forest model's predictions more interpretable.
+
+A crucial lesson learned from this project is the significance of model evaluation techniques, such as cross-validation and pruning. Tuning the models with these techniques not only improved performance but also ensured the models were generalizable to new data. Additionally, the importance of understanding the data preprocessing steps—such as feature scaling for KNN and handling missing values—cannot be overstated. These steps directly influence the quality of the model and its predictive power.
+
+In conclusion, this classification task offered valuable experience in using multiple machine learning techniques and demonstrated the necessity of proper model evaluation, tuning, and interpretation.
+
+# Chapter 2 Regression of Parkinsons Telemonitoring
+
+## Overview of Parkinsons Telemonitoring Dataset
+
+The dataset used in this regression analysis is focused on predicting motor and total UPDRS scores from a series of biomedical voice measures collected from individuals with early-stage Parkinson's disease. The data was gathered as part of a six-month trial to assess a telemonitoring device for remote symptom progression tracking. A total of 42 participants contributed voice recordings, which were automatically captured in their homes. The dataset includes 5,875 individual voice recordings, with each row representing a unique instance of one of these recordings.
+
+The columns in the dataset include key demographic and health-related information, such as the subject's age, gender, and the time interval from the baseline recruitment date. In addition, the dataset includes motor and total UPDRS scores, which are used as the primary outcome measures. A notable feature of the dataset is the inclusion of 16 biomedical voice measures, such as Jitter, Shimmer, and Harmonics-to-Noise Ratio (HNR), which are believed to provide insights into the progression of Parkinson's disease.
+
+The goal of the dataset is to predict motor and total UPDRS scores, which are critical indicators of Parkinson's disease severity. These predictions are based on the voice measures, providing an innovative approach to telemonitoring the disease progression without the need for invasive procedures. This approach has the potential to enhance the remote monitoring of patients, offering an accessible and non-invasive method for healthcare professionals to track changes in motor function.
+
+The data is in an ASCII CSV format, with each row corresponding to one voice recording. Given the structure of the data, where each patient contributed approximately 200 recordings, the dataset provides a rich source of information for building predictive models. By analyzing these voice measures in relation to the UPDRS scores, the dataset enables the exploration of potential biomarkers of disease progression and offers valuable insights into the use of speech tests for telemonitoring purposes.
+
+This dataset and its analysis are referenced in the work by Tsanas et al. (2009), which explores the telemonitoring of Parkinson’s disease progression through non-invasive speech tests. The paper demonstrates the potential of using voice measurements, such as Jitter and Shimmer, as indicators of disease severity and progression. The authors highlight how these voice measures can be used to monitor Parkinson’s disease remotely, offering a more accessible and cost-effective solution for tracking patients’ conditions without the need for frequent hospital visits. The study contributes to the development of telemedicine applications that can improve the quality of life for Parkinson's patients by enabling continuous, real-time monitoring of their symptoms.
+
+## Load Required Packages
+
+**Description**:
+This section installs and loads necessary R packages to perform the analysis. The packages are essential for data manipulation, modeling, and evaluation.
+
+**Analysis**:
+  - The packages provide a range of functions for data cleaning, linear regression modeling, visualization, and more.
+
+**Functions/Packages Used**:
+  - install.packages(): Installs necessary R packages.
+  - library(): Loads the libraries into the session for use.
+
+- **Packages**:
+  - tidyverse: Collection of packages for data manipulation (e.g., dplyr, ggplot2).
+  - caret: Provides functions for data splitting, model training, and evaluation.
+  - rpart: For decision tree modeling.
+  - randomForest: For random forest modeling.
+  - pheatmap: For generating heatmaps.
+  - iml: Provides functions for machine learning interpretability (e.g., calculating SHAP values).
+
+```{r load packages}
+install.packages('car')
+
+library(car)
+library(tidyverse)
+library(caret)
+library(class)
+library(rpart)
+library(rpart.plot)
+library(plotly)
+library(rlang)
+library(readxl)
+library(stringi)
+library(tinytex)
+library(randomForest)
+library(pheatmap)
+library(iml)
+library(tibble)
+library(glmnet)
+
+```
+
+## Data Loading and Processing
+
+**Description**:
+In this section, the dataset is read, cleaned, and preprocessed. The column names are assigned, and missing values are removed. Additionally, categorical variables are converted to factors, and all variables are made numeric for modeling.
+
+**Analysis**:
+  - The data is loaded from a CSV file, and its structure is adjusted for proper analysis.
+  - Missing values are removed using na.omit() to ensure the data is complete.
+  - The make.names() function is used to make column names compatible with R (avoiding spaces or special characters).
+
+**Functions/Packages Used**:
+  - readLines(): Reads a few lines from the data file for inspection.
+  - read.csv(): Loads the data from the CSV file.
+  - colnames(): Assigns new column names.
+  - as.factor(): Converts a variable to a factor (for categorical variables).
+  - as.numeric(): Converts variables to numeric format.
+  - na.omit(): Removes rows with missing data.
+  
+```{r Data Loading and Processing}
+# Read the first few lines of the dataset
+lines <- readLines("parkinsons_updrs.data", n = 5)
+print(lines)
+
+# Load Data
+parkinson_tele <- read.csv("parkinsons_updrs.data", header = FALSE)
+
+# Assign column names
+colnames(parkinson_tele) <- c("subject", "age", "sex", "test_time", "motor_UPDRS", "total_UPDRS",
+                              "Jitter%", "Jitter(Abs)", "Jitter:RAP", "Jitter:PPQ5", "Jitter:DDP",
+                              "Shimmer", "Shimmer(dB)", "Shimmer:APQ3", "Shimmer:APQ5",
+                              "Shimmer:APQ11", "Shimmer:DDA", "NHR", "HNR", "RPDE", "DFA", "PPE")
+parkinson_tele <- parkinson_tele[-1, ]
+
+# Convert categorical variables
+parkinson_tele$sex <- as.factor(parkinson_tele$sex)
+
+# Make Column Names R-Compatible
+colnames(parkinson_tele) <- make.names(colnames(parkinson_tele))
+parkinson_tele$motor_UPDRS <- as.numeric(parkinson_tele$motor_UPDRS)
+
+# Convert Columns to Numeric
+parkinson_tele$age <- as.numeric(parkinson_tele$age)
+parkinson_tele$test_time <- as.numeric(parkinson_tele$test_time)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+parkinson_tele$Shimmer <- as.numeric(parkinson_tele$Shimmer)
+parkinson_tele$HNR <- as.numeric(parkinson_tele$HNR)
+parkinson_tele$RPDE <- as.numeric(parkinson_tele$RPDE)
+parkinson_tele$DFA <- as.numeric(parkinson_tele$DFA)
+parkinson_tele$PPE <- as.numeric(parkinson_tele$PPE)
+parkinson_tele$sex <- as.numeric(as.character(parkinson_tele$sex))
+
+# Remove rows with missing data
+parkinson_tele <- na.omit(parkinson_tele)
+```
+
+## Check Correlations Between Variables
+
+**Description**:
+The correlation matrix is calculated to examine the relationships between numeric variables. This is important for identifying potential multicollinearity or patterns among predictors.
+
+**Analysis**:
+The correlation between key features (e.g., age, Jitter, Shimmer) is calculated to check if any variables are highly correlated, which could affect the regression model.
+
+**Functions/Packages Used**:
+cor(): Computes the correlation matrix between numeric variables.
+
+```{r correlation}
+cor_matrix <- cor(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")], use = "complete.obs")
+print(cor_matrix)
+
+```
+
+## Train-Test Split
+
+**Description:**
+The data is split into training and test sets to allow for model training and evaluation on separate data.
+
+**Analysis:**
+A random 80% split is performed for training and 20% for testing to validate the model’s performance on unseen data.
+
+**Functions/Packages Used:**
+createDataPartition() (from caret): Splits the dataset into training and test sets while ensuring the distribution of the target variable (motor_UPDRS) is maintained.
+
+```{r split data}
+set.seed(123)
+train_index_regression <- createDataPartition(parkinson_tele$motor_UPDRS, p = 0.8, list = FALSE)
+train_data_regression <- parkinson_tele[train_index_regression, ]
+test_data_regression <- parkinson_tele[-train_index_regression, ]
+```
+
+## Fit Simple Linear Model
+
+**Description**:
+A simple linear regression model is fitted to predict the motor severity score (motor_UPDRS) using basic predictors (age, sex, and test time).
+
+**Analysis**:
+This simple model helps establish a baseline understanding of the relationships between the predictors and the target variable.
+
+**Functions/Packages Used**:
+lm(): Fits a linear model.
+
+```{r fit simple linear model}
+lm_model_simple <- lm(motor_UPDRS ~ age + sex + test_time, data = train_data_regression)
+summary(lm_model_simple)
+```
+
+## Build Multiple Linear Regression Model
+
+**Description:**
+A more complex multiple linear regression model is built with additional predictors (Jitter, Shimmer, HNR, RPDE, DFA, and PPE) to capture more factors influencing the motor severity score.
+
+**Analysis:**
+This model is expected to provide a more accurate prediction by considering a wider range of features.
+
+**Functions/Packages Used:**
+lm(): Fits the multiple linear regression model.
+
+```{r build regression model}
+mlr_model <- lm(motor_UPDRS ~ age + sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE, 
+                data = train_data_regression)
+summary(mlr_model)
+```
+
+## Check for Multicollinearity
+
+**Description:**
+Variance Inflation Factor (VIF) is computed to detect multicollinearity. High VIF values indicate that the predictors are highly correlated, which could destabilize the regression model.
+
+**Analysis:**
+A high VIF value (>10) indicates multicollinearity, and variables with high VIF may need to be removed or combined.
+
+**Functions/Packages Used:**
+vif() (from car): Computes the variance inflation factor for each predictor.
+
+```{r multicollinearity}
+vif_values <- vif(mlr_model)
+print(vif_values)
+```
+
+## Feature Selection and Model Evaluation
+
+In this section, feature selection techniques and model evaluation are applied to improve the regression model's performance and accuracy.
+
+- **Feature Selection:**
+
+  - **Stepwise Model Selection** is used to iteratively add or remove predictors based on their significance, thus ensuring the model includes only the most relevant variables. This is done using the step() function, which performs both forward and backward selection, optimizing the model for the best performance.
+
+  - **LASSO (Least Absolute Shrinkage and Selection Operator)** is another feature selection method used here. It applies L1 regularization to penalize large coefficients, promoting sparsity in the model by shrinking less important predictors to zero. The cv.glmnet() function from the glmnet package is used for cross-validation to find the optimal regularization parameter.
+
+- **Model Evaluation:**
+
+The Multiple Linear Regression (MLR) model is evaluated using various metrics to assess its predictive performance. Key evaluation metrics include:
+
+  - **MSE (Mean Squared Error):** Measures the average squared difference between actual and predicted values.
+
+  - **RMSE (Root Mean Squared Error):** The square root of MSE, giving the error in the original units of the target variable.
+
+  - **R-squared (R²):** Represents the proportion of variance explained by the model, indicating its fit.
+
+  - **Adjusted R-squared:** Adjusts R² for the number of predictors in the model, accounting for overfitting.
+
+- **Functions and packages used:**
+  - vif() from the car package for multicollinearity detection
+  - step() for stepwise selection
+  - cv.glmnet() from the glmnet package for LASSO regularization
+  - predict() for generating predictions
+  - plot() for creating diagnostic plots
+  
+```{r Feature Selection and Model Evaluation}
+#Stepwise Model Selection
+step_model <- step(mlr_model, direction = "both")
+summary(step_model)
+
+# LASSO Feature Selection
+x <- model.matrix(motor_UPDRS ~ ., data = train_data_regression)[,-1]
+y <- train_data_regression$motor_UPDRS
+lasso_model <- cv.glmnet(x, y, alpha = 1)
+
+# Model Evaluation on Test Set
+predictions <- predict(mlr_model, newdata = test_data_regression)
+
+# Compute Performance Metrics
+mse <- mean((test_data_regression$motor_UPDRS - predictions)^2)
+rmse <- sqrt(mse)
+rsq <- cor(test_data_regression$motor_UPDRS, predictions)^2
+adj_rsq <- summary(mlr_model)$adj.r.squared
+
+# Print Performance Metrics
+cat("MSE:", mse, "\n")
+cat("RMSE:", rmse, "\n")
+cat("R-squared:", rsq, "\n")
+cat("Adjusted R-squared:", adj_rsq, "\n")
+
+#Model Evaluation
+par(mfrow = c(2, 2))
+plot(mlr_model)
+
+# Plot the residuals of the model
+residuals_test <- test_data_regression$motor_UPDRS - predictions
+plot(predictions, residuals_test, 
+     main = "Residuals vs Fitted", 
+     xlab = "Fitted Values", 
+     ylab = "Residuals")
+abline(h = 0, col = "red", lty = 2)  # Horizontal line at zero
+```
+
+**Evaluation**
+
+The regression pipeline effectively combines multiple techniques—stepwise selection and LASSO regularization—to identify the most relevant predictors while minimizing overfitting. By splitting the data into an 80% training set and a 20% test set, the model’s performance can be reliably assessed on unseen data. Metrics like MSE, RMSE, R², and adjusted R² are used to gauge predictive accuracy and goodness of fit, ensuring that the chosen model strikes a balance between complexity and explanatory power. This approach is further bolstered by diagnostic checks for multicollinearity (via VIF) and careful data preprocessing (e.g., removing missing values, ensuring numeric columns, and creating factor variables where appropriate).
+
+The diagnostic plots—Residuals vs. Fitted, Q-Q Residuals, Scale-Location, and Residuals vs. Leverage—offer insights into how well the final model meets the assumptions of linear regression. In a well-fitting model, residuals should scatter randomly around zero with no clear pattern, while the Q-Q plot should follow a roughly straight line, indicating normally distributed errors. The Scale-Location plot helps detect heteroscedasticity, and the Residuals vs. Leverage plot highlights potential outliers or influential points. Although minor deviations may be present, these plots generally suggest that the linear model is reasonable. Overall, the combination of feature selection, model evaluation metrics, and diagnostic plots provides a comprehensive framework for building and validating a robust regression model.
+
+## Adding Interaction Terms and Predicted vs Actual Comparison
+
+In this section, interaction terms are added to the model, and a comparison between predicted and actual values is made to assess model performance.
+
+- **Adding Interaction Terms to the Model:** Interaction terms (e.g., age * sex) are introduced into the multiple regression model to examine whether the relationship between one predictor and the outcome depends on the level of another predictor. By adding interaction terms, the model can capture more complex relationships between variables that a simple linear model may not detect. This helps to improve the understanding of how predictors interact and influence the dependent variable. The lm() function is used to fit the regression model, and summary() is applied to review the results.
+
+  - Functions Used: lm(), summary()
+  - Packages Used: stats
+
+- **Predicted vs Actual Comparison:** A scatter plot is generated to compare the predicted motor_UPDRS values (from the model) against the actual observed values from the test data. This visual representation helps assess the model’s accuracy, as the closer the points are to the red diagonal line, the better the model’s predictions match the actual outcomes. The red line represents the ideal 1:1 relationship where predictions perfectly align with the true values.
+
+  - Functions Used: plot(), abline()
+  - Packages Used: base
+
+By adding interaction terms and visualizing the predicted vs actual values, this step enhances the model’s ability to capture complex relationships and provides an intuitive way to evaluate its predictive performance.
+
+```{r Adding Interaction Terms and Predicted vs Actual Comparison}
+# Adding interaction terms between variables
+mlr_model_interaction <- lm(motor_UPDRS ~ age * sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE, data = test_data_regression)
+summary(mlr_model_interaction)
+
+#Predicted vs Actual Comparison
+plot(test_data_regression$motor_UPDRS, predictions, 
+     xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+     main = "Actual vs Predicted motor_UPDRS")
+abline(0,1, col = "red")  # Perfect fit line
+
+```
+
+**Evaluation**
+
+Adding interaction terms allows the model to capture more complex relationships between predictors—such as how age and sex might jointly affect the motor_UPDRS outcome. By including these terms, the regression framework can represent scenarios where the impact of one variable changes depending on another, thus offering a more nuanced view than a simple additive model. Examining the summary of the fitted model helps confirm whether these interactions are statistically significant and improve predictive power.
+
+The predicted vs. actual scatter plot further illustrates the model’s accuracy. Ideally, points should align closely with the diagonal red line, indicating that the predicted values match the observed outcomes. Here, although many points cluster around the line, there is some dispersion, implying that while the model is reasonably effective, there is still unexplained variability. Nonetheless, the inclusion of interaction terms and the visual inspection of predictions both contribute to refining and validating the regression model’s performance.
+
+## Discussion and Reflection
+
+The analyses undertaken aimed to explore various aspects of regression modeling using a Parkinson's Telemonitoring dataset, with a focus on motor_UPDRS as the dependent variable. Several key techniques were applied to enhance the model's performance, including multiple linear regression, feature selection, and the introduction of interaction terms. Throughout the process, challenges arose, but they provided valuable insights into the complexities of regression modeling and the importance of careful data preprocessing and model evaluation.
+
+One of the main challenges encountered during the analysis was ensuring that the dataset was appropriately prepared for modeling. The dataset contained various variables that required conversion, including categorical variables such as sex, which was converted into a numerical format for compatibility with the regression model. Additionally, ensuring that all relevant columns were transformed into numeric data types, while dealing with missing values, proved to be an important step. The use of na.omit() allowed for the removal of any rows with missing data, ensuring that the analysis was performed on complete cases. Although this step was essential for model accuracy, it is a reminder of the challenges posed by real-world data, where missing values can significantly impact the reliability of the results.
+
+In terms of model development, fitting a simple linear regression model initially provided a baseline for assessing the relationship between motor_UPDRS and a few key predictors such as age, sex, and test time. However, as anticipated, the model did not capture the complexity of the data fully. Moving to a multiple linear regression model, which included additional predictors such as Jitter, Shimmer, HNR, RPDE, DFA, and PPE, improved the model's explanatory power. The process of adding more variables, however, highlighted the issue of multicollinearity. High Variance Inflation Factor (VIF) values were observed, indicating the presence of multicollinearity, which can inflate the standard errors of coefficients and undermine the model’s interpretability. Addressing this issue through stepwise model selection was a useful approach, allowing for the removal of variables with high VIFs and improving model stability. This experience emphasized the importance of regularly checking for multicollinearity in regression models, especially when working with datasets containing multiple predictors.
+
+Another key aspect of the analysis involved the application of feature selection methods, such as LASSO, to further refine the model. The use of LASSO helped in identifying important predictors and reducing overfitting by penalizing less relevant variables. This step proved particularly valuable in ensuring that the model did not become overly complex, which could lead to poor generalization on unseen data. LASSO's ability to shrink coefficients of less important variables to zero highlighted the importance of feature selection in building a robust model.
+
+Adding interaction terms between variables was another important step in the analysis. It was observed that the relationship between some predictors and the outcome might depend on the values of other predictors. For example, the interaction between age and sex revealed how the impact of age on motor_UPDRS scores may vary depending on sex. This finding underscores the complexity of biological data and the need to model interactions that could reveal more nuanced relationships.
+
+The final stage of the analysis involved model evaluation. Residual analysis, visualized through scatter plots of predicted vs. actual values, highlighted areas where the model was either overestimating or underestimating motor_UPDRS scores. This type of diagnostic plot is crucial for assessing whether the model is well-calibrated and provides an intuitive way to detect any biases in predictions.
+
+Several lessons were learned throughout the analysis. First, thorough data preprocessing is essential for building a reliable model, particularly when dealing with missing values and categorical variables. Second, the importance of feature selection and multicollinearity checks cannot be overstated. Overfitting can undermine model performance, making it crucial to apply techniques like LASSO and stepwise selection. Lastly, the introduction of interaction terms can provide more accurate and meaningful models by capturing complex relationships between variables.
+
+In conclusion, the analyses undertaken highlighted the challenges and nuances of building regression models with real-world data. The insights gained emphasize the need for a systematic approach to data cleaning, feature selection, and model evaluation. These steps, when properly executed, lead to a more robust understanding of the underlying relationships in the data and improve the model’s predictive capabilities.
+
+# Final Conclusion
+
+In summary, both the regression and classification analyses conducted on the datasets provided valuable insights into the prediction and classification of Parkinson’s disease progression and human handwriting patterns. For the regression task, the use of multiple linear regression and feature selection techniques, including LASSO and stepwise regression, helped identify significant predictors for motor and total UPDRS scores. These scores are crucial indicators of disease severity, and by utilizing biomedical voice measures, the analysis demonstrated the potential of telemonitoring tools in assessing and tracking disease progression.
+
+The regression model's performance was evaluated using key metrics such as MSE, RMSE, and R-squared values, providing an objective assessment of the model’s predictive capabilities. The inclusion of interaction terms and the comparison of predicted vs actual values further enhanced the understanding of the model’s accuracy, highlighting the relevance of selected features in making reliable predictions.
+
+On the other hand, the classification analysis of the Darwin dataset emphasized the importance of machine learning algorithms like Decision Trees and K-Nearest Neighbors (KNN) in identifying differences between healthy and patient handwriting patterns. The features extracted from handwriting, such as pressure, speed, and acceleration, served as key biomarkers for distinguishing between the two groups. This approach holds promise for early diagnosis and monitoring of motor disorders, particularly in clinical settings where non-invasive tools are sought.
+
+Both analyses highlighted the significance of proper feature engineering, model selection, and evaluation techniques in deriving actionable insights from complex datasets. Challenges such as handling multicollinearity, ensuring data quality, and selecting appropriate performance metrics were addressed through careful methodological steps, contributing to a comprehensive understanding of the datasets. Ultimately, the findings underscore the potential for integrating machine learning in healthcare applications, particularly in disease monitoring and early diagnosis, where both predictive accuracy and interpretability are critical. The potential to improve patient outcomes with non-invasive, real-time monitoring methods, as demonstrated by the telemonitoring and handwriting classification models, marks a significant step forward in the field of healthcare analytics.

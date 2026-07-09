@@ -1,0 +1,512 @@
+pruned_model <- prune(model_full, cp = bestcp)
+par(xpd = NA)
+plot(pruned_model, uniform = TRUE, margin = 0.1)
+text(pruned_model, use.n = TRUE, all = TRUE, cex = 0.6)
+# Evaluate pruned tree
+pruned.pred <- predict(pruned_model, test.data, type = "class")
+mean(pruned.pred == test.data$class)
+confusionMatrix(pruned.pred, test.data$class)
+# Save decision tree model
+saveRDS(pruned_model, "decision_tree_pruned.rds")
+train_control <- trainControl(method = "cv", number = 10)  # 10-fold cross-validation
+# Train the decision tree model using caret with cross-validation
+cv_model <- train(
+class ~ .,  # Use all variables except `class` as predictors
+data = train.data,  # Training data
+method = "rpart",  # Method is decision tree (rpart)
+trControl = train_control,  # Cross-validation setup
+tuneLength = 10  # Search over 10 values for the hyperparameter
+)
+# Print the cross-validation results
+print(cv_model)
+# Plot the best decision tree model found from cross-validation
+best_model <- cv_model$finalModel  # Get the best model from cross-validation
+plot(best_model, uniform = TRUE, margin = 0.1)
+plot(best_model, uniform = TRUE, margin = 0.1)
+text(best_model, use.n = TRUE, all = TRUE, cex = 0.6)
+# ------------------------
+# HYPERPARAMETER TUNING FOR DECISION TREE
+# ------------------------
+set.seed(345)
+# Define hyperparameter tuning grid (e.g., control for complexity parameter `cp`)
+tune_grid <- expand.grid(cp = seq(0.01, 0.1, by = 0.01))
+# Train model with hyperparameter tuning
+tune_model <- train(
+class ~ .,  # Use all variables except `class` as predictors
+data = train.data,
+method = "rpart",
+trControl = train_control,
+tuneGrid = tune_grid  # Hyperparameter grid for cp
+)
+# Print tuned model results
+print(tune_model)
+# Plot the tuned model's decision tree
+tuned_tree <- tune_model$finalModel
+plot(tuned_tree, uniform = TRUE, margin = 0.1)
+text(tuned_tree, use.n = TRUE, all = TRUE, cex = 0.6)
+# Plot the best decision tree model found from cross-validation
+best_model <- cv_model$finalModel  # Get the best model from cross-validation
+plot(best_model, uniform = TRUE, margin = 0.1)
+# ------------------------
+# TRAIN DECISION TREE WITH CROSS-VALIDATION
+# ------------------------
+print(cv_model)
+# ------------------------
+# RANDOM FOREST
+# ------------------------
+set.seed(345)
+rf_model <- randomForest(class ~ ., data = train.data, ntree = 500, importance = TRUE)
+rf_pred <- predict(rf_model, test.data)
+rf_accuracy <- mean(rf_pred == test.data$class)
+print(paste("Random Forest Accuracy:", round(rf_accuracy * 100, 2), "%"))
+# Confusion Matrix Heatmap
+cm <- confusionMatrix(rf_pred, test.data$class)
+cm_matrix <- as.matrix(cm$table)
+pheatmap(cm_matrix,
+display_numbers = TRUE,
+main = "Confusion Matrix Heatmap",
+color = colorRampPalette(c("white", "red"))(100),
+cluster_rows = FALSE,
+cluster_cols = FALSE)
+# Save random forest model
+saveRDS(rf_model, "rf_model.rds")
+# Random Forest Feature Importance Plot
+varImpPlot(rf_model, main = "Random Forest Feature Importance")
+# Optional: F1 Score for additional evaluation
+install.packages('MLmetrics')
+library(MLmetrics)
+f1 <- F1_Score(y_pred = rf_pred, y_true = test.data$class)
+print(paste("F1 Score:", round(f1, 3)))
+library(DALEX)
+library(iml)
+X <- train.data[, -ncol(train.data)]
+y <- train.data$class
+predictor <- Predictor$new(model = rf_model, data = X, y = y, type = "prob")
+# Single SHAP explanation
+shapley <- Shapley$new(predictor, x.interest = X[1, ])
+plot(shapley)
+# Global Feature Importance
+feature_imp <- FeatureImp$new(predictor, loss = "ce")
+plot(feature_imp)
+# SHAP values for multiple observations
+shap_values <- lapply(1:10, function(i) {
+s <- Shapley$new(predictor, x.interest = X[i, ])
+s$results$observation <- i
+return(s$results)
+})
+shap_df <- do.call(rbind, shap_values)
+ggplot(shap_df, aes(x = feature.value, y = phi, color = feature)) +
+geom_point() + facet_wrap(~ observation) +
+labs(title = "SHAP Values for 10 Observations")
+# ------------------------
+# DECISION BOUNDARY (PCA)
+# ------------------------
+pca <- prcomp(train.data[, -ncol(train.data)], center = TRUE, scale. = TRUE)
+ggplot(shap_df, aes(x = feature.value, y = phi, color = feature)) +
+geom_point() + facet_wrap(~ observation) +
+labs(title = "SHAP Values for 10 Observations")
+# ------------------------
+# DECISION BOUNDARY (PCA)
+# ------------------------
+pca <- prcomp(train.data[, -ncol(train.data)], center = TRUE, scale. = TRUE)
+train_pca <- data.frame(pca$x[, 1:2])
+train_pca$class <- train.data$class
+test_pca <- data.frame(predict(pca, test.data)[, 1:2])
+test_pca$class <- test.data$class
+model_pca <- rpart(class ~ ., data = train_pca, method = "class", control = rpart.control(cp = 0))
+x_min <- min(train_pca$PC1) - 1
+x_max <- max(train_pca$PC1) + 1
+y_min <- min(train_pca$PC2) - 1
+y_max <- max(train_pca$PC2) + 1
+grid <- expand.grid(
+PC1 = seq(x_min, x_max, length.out = 200),
+PC2 = seq(y_min, y_max, length.out = 200)
+)
+grid$pred <- predict(model_pca, grid, type = "class")
+# Plot decision boundary
+ggplot() +
+geom_tile(data = grid, aes(x = PC1, y = PC2, fill = pred), alpha = 0.3) +
+geom_point(data = train_pca, aes(x = PC1, y = PC2, color = class), size = 1.5) +
+labs(title = "Decision Boundary (PCA Projection)") +
+theme_minimal()
+plot(best_model, uniform = TRUE, margin = 0.1)
+# ------------------------
+# TRAIN DECISION TREE WITH CROSS-VALIDATION
+# ------------------------
+# Set up cross-validation parameters
+train_control <- trainControl(method = "cv", number = 10)  # 10-fold cross-validation
+# Train the decision tree model using caret with cross-validation
+cv_model <- train(
+class ~ .,  # Use all variables except `class` as predictors
+data = train.data,  # Training data
+method = "rpart",  # Method is decision tree (rpart)
+trControl = train_control,  # Cross-validation setup
+tuneLength = 10  # Search over 10 values for the hyperparameter
+)
+# Train model with hyperparameter tuning
+tune_model <- train(
+class ~ .,  # Use all variables except `class` as predictors
+data = train.data,
+method = "rpart",
+trControl = train_control,
+tuneGrid = tune_grid  # Hyperparameter grid for cp
+)
+library(tibble)
+# Train model with hyperparameter tuning
+tune_model <- train(
+class ~ .,  # Use all variables except `class` as predictors
+data = train.data,
+method = "rpart",
+trControl = train_control,
+tuneGrid = tune_grid  # Hyperparameter grid for cp
+)
+plot(model_full, uniform = TRUE, margin = 0.1)
+text(model_full, use.n = TRUE, all = TRUE, cex = 0.6)
+plot(pruned_model, uniform = TRUE, margin = 0.1)
+text(pruned_model, use.n = TRUE, all = TRUE, cex = 0.6)
+# Print the cross-validation results
+print(cv_model)
+plot(best_model, uniform = TRUE, margin = 0.1)
+# Print tuned model results
+print(tune_model)
+plot(tuned_tree, uniform = TRUE, margin = 0.1)
+text(tuned_tree, use.n = TRUE, all = TRUE, cex = 0.6)
+pheatmap(cm_matrix,
+display_numbers = TRUE,
+main = "Confusion Matrix Heatmap",
+color = colorRampPalette(c("white", "red"))(100),
+cluster_rows = FALSE,
+cluster_cols = FALSE)
+ggplot(shap_df, aes(x = feature.value, y = phi, color = feature)) +
+geom_point() + facet_wrap(~ observation) +
+labs(title = "SHAP Values for 10 Observations")
+plot(pruned_model, uniform = TRUE, margin = 0.1)
+text(pruned_model, use.n = TRUE, all = TRUE, cex = 0.6)
+plot(best_model, uniform = TRUE, margin = 0.1)
+plot(tuned_tree, uniform = TRUE, margin = 0.1)
+text(tuned_tree, use.n = TRUE, all = TRUE, cex = 0.6)
+ggplot(shap_df, aes(x = feature.value, y = phi, color = feature)) +
+geom_point() + facet_wrap(~ observation) +
+labs(title = "SHAP Values for 10 Observations")
+plot(shapley)
+# Prepare training data
+X <- train.data[, -ncol(train.data)]  # all columns except the class
+y <- train.data$class                 # target class as factor
+# Create predictor object for iml (required for SHAP)
+predictor <- Predictor$new(
+model = rf_model,
+data = X,
+y = y,
+type = "prob",          # 'prob' for classification, 'response' for regression
+class = levels(y)[1]    # specify which class to explain if binary classification
+)
+# Single SHAP explanation for first observation
+shapley <- Shapley$new(predictor, x.interest = X[1, ])
+plot(shapley)
+# Global Feature Importance (Permutation-based)
+feature_imp <- FeatureImp$new(predictor, loss = "ce")  # ce = cross-entropy for classification
+plot(feature_imp)
+# SHAP values for multiple observations
+shap_values <- lapply(1:10, function(i) {
+s <- Shapley$new(predictor, x.interest = X[i, ])
+df <- s$results
+df$observation <- i
+return(df)
+})
+shap_df <- do.call(rbind, shap_values)
+ggplot(shap_df, aes(x = feature.value, y = phi, color = feature)) +
+geom_point(size = 2, alpha = 0.7) +
+facet_wrap(~ observation, scales = "free") +
+theme_minimal() +
+labs(
+title = "SHAP Values for 10 Observations",
+x = "Feature Value",
+y = "SHAP Contribution (phi)",
+color = "Feature"
+)
+plot(shapley)
+plot(lasso_model)
+library(glmnet)
+install.packages('glmnet')
+library(glmnet)
+X <- as.matrix(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")])
+# Load Data
+parkinson_tele <- read.csv("parkinsons_updrs.data", header = FALSE)
+# Assign column names
+colnames(parkinson_tele) <- c("subject", "age", "sex", "test_time", "motor_UPDRS", "total_UPDRS",
+"Jitter%", "Jitter(Abs)", "Jitter:RAP", "Jitter:PPQ5", "Jitter:DDP",
+"Shimmer", "Shimmer(dB)", "Shimmer:APQ3", "Shimmer:APQ5",
+"Shimmer:APQ11", "Shimmer:DDA", "NHR", "HNR", "RPDE", "DFA", "PPE")
+parkinson_tele <- parkinson_tele[-1, ]
+# Convert categorical variables
+parkinson_tele$sex <- as.factor(parkinson_tele$sex)
+colnames(parkinson_tele) <- make.names(colnames(parkinson_tele))
+colnames(parkinson_tele)
+lm_model_simple <- lm(motor_UPDRS ~ age + sex + test_time, data = parkinson_tele)
+summary(lm_model_simple)
+library(glmnet)
+X <- as.matrix(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")])
+y <- parkinson_tele$motor_UPDRS
+lasso_model <- cv.glmnet(X, y, alpha = 1)  # Lasso (alpha = 1)
+cor_matrix <- cor(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")], use = "complete.obs")
+parkinson_tele$sex <- as.numeric(as.character(parkinson_tele$sex))
+parkinson_tele$test_time <- as.numeric(parkinson_tele$test_time)
+parkinson_tele <- na.omit(parkinson_tele)  # Removes rows with missing values
+cor_matrix <- cor(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")], use = "complete.obs")
+parkinson_tele$age <- as.numeric(parkinson_tele$age)
+parkinson_tele$test_time <- as.numeric(parkinson_tele$test_time)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+parkinson_tele$Shimmer <- as.numeric(parkinson_tele$Shimmer)
+parkinson_tele$HNR <- as.numeric(parkinson_tele$HNR)
+parkinson_tele$RPDE <- as.numeric(parkinson_tele$RPDE)
+parkinson_tele$DFA <- as.numeric(parkinson_tele$DFA)
+parkinson_tele$PPE <- as.numeric(parkinson_tele$PPE)
+parkinson_tele$sex <- as.numeric(as.character(parkinson_tele$sex))
+parkinson_tele <- na.omit(parkinson_tele)
+cor_matrix <- cor(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")], use = "complete.obs")
+print(cor_matrix)
+boxplot(parkinson_tele$motor_UPDRS)
+mlr_model <- lm(motor_UPDRS ~ age + sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE,
+data = parkinson_tele)
+summary(mlr_model)
+library(car)
+install.packages('car')
+library(car)
+vif(mlr_model)
+step_model <- step(mlr_model, direction = "both")
+summary(step_model)
+par(mfrow = c(2, 2))
+plot(mlr_model)
+predicted_values <- predict(mlr_model, newdata = parkinson_tele)
+plot(parkinson_tele$motor_UPDRS, predicted_values,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+abline(0,1, col = "red")  # Perfect fit line
+plot(mlr_model)
+par(mfrow = c(2, 2))
+plot(mlr_model)
+print(cor_matrix)
+vif(mlr_model)
+summary(step_model)
+plot(mlr_model)
+abline(0,1, col = "red")  # Perfect fit line
+plot(parkinson_tele$motor_UPDRS, predicted_values,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+plot(mlr_model)
+#Model Evaluation
+par(mfrow = c(2, 2))
+plot(mlr_model)
+plot(parkinson_tele$motor_UPDRS, predicted_values,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+print(cor_matrix)
+vif(mlr_model)
+summary(mlr_model)
+# Adding interaction terms between variables
+mlr_model_interaction <- lm(motor_UPDRS ~ age * sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE, data = parkinson_tele)
+# Display the model summary with interaction terms
+summary(mlr_model_interaction)
+# 10-fold cross-validation
+train_control <- trainControl(method = "cv", number = 10)
+# 10-fold cross-validation
+train_control <- trainControl(method = "cv", number = 10)
+# 10-fold cross-validation
+train_control <- caret::trainControl(method = "cv", number = 10)
+cv_model <- caret::train(motor_UPDRS ~ age + sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE + new_measure1 + new_measure2,
+data = parkinson_tele,
+method = "lm",
+trControl = train_control)
+# Compare predicted vs actual values
+predictions <- predict(mlr_model, newdata = parkinson_tele)
+plot(parkinson_tele$motor_UPDRS, predictions, main = "Predicted vs Actual motor_UPDRS")
+summary(step_model)
+vif(mlr_model)
+# Display the model summary with interaction terms
+summary(mlr_model_interaction)
+summary(mlr_model)
+# Plot the residuals of the model
+plot(mlr_model$residuals, main = "Residuals Plot")
+plot(mlr_model)
+#Model Evaluation
+par(mfrow = c(2, 2))
+plot(mlr_model)
+print(cor_matrix)
+summary(lm_model_simple)
+summary(mlr_model)
+vif(mlr_model)
+summary(step_model)
+# Display the model summary with interaction terms
+summary(mlr_model_interaction)
+shapiro.test(mlr_model$residuals)
+install.packages("glmnet")
+library(glmnet)
+x <- model.matrix(motor_UPDRS ~ . -1, data = parkinson_tele)
+y <- parkinson_tele$motor_UPDRS
+x <- model.matrix(motor_UPDRS ~ . -1, data = parkinson_tele)
+y <- parkinson_tele$motor_UPDRS
+lasso_model <- cv.glmnet(x, y, alpha = 1)  # LASSO (alpha=1)
+library(glmnet)
+lasso_model <- cv.glmnet(x, y, alpha = 1)  # LASSO (alpha=1)
+coef(lasso_model, s = "lambda.min")  # Optimal features
+lasso_model <- cv.glmnet(x, y, alpha = 1)  # LASSO (alpha=1)
+x <- model.matrix(motor_UPDRS ~ . -1, data = parkinson_tele)
+y <- parkinson_tele$motor_UPDRS
+lasso_model <- cv.glmnet(x, y, alpha = 1)  # LASSO (alpha=1)
+rm(x)
+rm(X)
+plot(parkinson_tele$motor_UPDRS, predicted_values,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+plot(parkinson_tele$motor_UPDRS, predictions, main = "Predicted vs Actual motor_UPDRS")
+plot(mlr_model)
+#Model Evaluation
+par(mfrow = c(2, 2))
+plot(mlr_model)
+summary(mlr_model)
+# Plot the residuals of the model
+plot(mlr_model$residuals, main = "Residuals Plot")
+# Load Data
+parkinson_tele <- read.csv("parkinsons_updrs.data", header = FALSE)
+# Assign column names
+colnames(parkinson_tele) <- c("subject", "age", "sex", "test_time", "motor_UPDRS", "total_UPDRS",
+"Jitter%", "Jitter(Abs)", "Jitter:RAP", "Jitter:PPQ5", "Jitter:DDP",
+"Shimmer", "Shimmer(dB)", "Shimmer:APQ3", "Shimmer:APQ5",
+"Shimmer:APQ11", "Shimmer:DDA", "NHR", "HNR", "RPDE", "DFA", "PPE")
+parkinson_tele <- parkinson_tele[-1, ]
+# Convert categorical variables
+parkinson_tele$sex <- as.factor(parkinson_tele$sex)
+parkinson_tele$age <- as.numeric(parkinson_tele$age)
+parkinson_tele$test_time <- as.numeric(parkinson_tele$test_time)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+parkinson_tele$age <- as.numeric(parkinson_tele$age)
+parkinson_tele$test_time <- as.numeric(parkinson_tele$test_time)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+parkinson_tele$Shimmer <- as.numeric(parkinson_tele$Shimmer)
+parkinson_tele$HNR <- as.numeric(parkinson_tele$HNR)
+parkinson_tele$RPDE <- as.numeric(parkinson_tele$RPDE)
+parkinson_tele$DFA <- as.numeric(parkinson_tele$DFA)
+parkinson_tele$PPE <- as.numeric(parkinson_tele$PPE)
+parkinson_tele$sex <- as.numeric(as.character(parkinson_tele$sex))
+parkinson_tele <- na.omit(parkinson_tele)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+colnames(parkinson_tele) <- make.names(colnames(parkinson_tele))
+colnames(parkinson_tele)
+parkinson_tele$Jitter. <- as.numeric(parkinson_tele$Jitter.)
+parkinson_tele$motor_UPDRS <- as.numeric(parkinson_tele$motor_UPDRS)
+cor_matrix <- cor(parkinson_tele[, c("age", "sex", "test_time", "Jitter.", "Shimmer", "HNR", "RPDE", "DFA", "PPE")], use = "complete.obs")
+print(cor_matrix)
+# Train-test split (80% train, 20% test)
+set.seed(123)
+train_index <- createDataPartition(parkinson_tele$motor_UPDRS, p = 0.8, list = FALSE)
+library(caret)
+set.seed(123)
+train_index_regression <- createDataPartition(parkinson_tele$motor_UPDRS, p = 0.8, list = FALSE)
+train_data_regression <- parkinson_tele[train_index, ]
+set.seed(123)
+train_index_regression <- createDataPartition(parkinson_tele$motor_UPDRS, p = 0.8, list = FALSE)
+train_data_regression <- parkinson_tele[train_index_regression, ]
+test_data_regression <- parkinson_tele[-train_index_regression, ]
+lm_model_simple <- lm(motor_UPDRS ~ age + sex + test_time, data = train_data_regression)
+summary(lm_model_simple)
+mlr_model <- lm(motor_UPDRS ~ age + sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE,
+data = train_data_regression)
+summary(mlr_model)
+step_model <- step(mlr_model, direction = "both")
+summary(step_model)
+# Model Evaluation on Test Set
+predictions <- predict(mlr_model, newdata = test_data_regression)
+# Compute Performance Metrics
+mse <- mean((test_data_regression$motor_UPDRS - predictions)^2)
+rmse <- sqrt(mse)
+rsq <- cor(test_data$motor_UPDRS, predictions)^2
+mse <- mean((test_data_regression$motor_UPDRS - predictions)^2)
+rmse <- sqrt(mse)
+rsq <- cor(test_data_regression$motor_UPDRS, predictions)^2
+# Print Performance Metrics
+cat("MSE:", mse, "\n")
+cat("RMSE:", rmse, "\n")
+cat("R-squared:", rsq, "\n")
+par(mfrow = c(2, 2))
+plot(mlr_model)
+# Adding interaction terms between variables
+mlr_model_interaction <- lm(motor_UPDRS ~ age * sex + test_time + Jitter. + Shimmer + HNR + RPDE + DFA + PPE, data = test_data_regression)
+# Display the model summary with interaction terms
+summary(mlr_model_interaction)
+plot(parkinson_tele$motor_UPDRS, predictions,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+plot(test_data_regression$motor_UPDRS, predictions,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+abline(0,1, col = "red")  # Perfect fit line
+# Plot the residuals of the model
+plot(mlr_model$residuals, main = "Residuals Plot")
+# Compare predicted vs actual values
+plot(test_data_regression$motor_UPDRS, predictions, main = "Predicted vs Actual motor_UPDRS")
+plot(predictions, residuals(mlr_model), main = "Residuals vs Fitted", xlab = "Fitted Values", ylab = "Residuals")
+# Plot the residuals of the model
+plot(predictions, residuals(mlr_model), main = "Residuals vs Fitted", xlab = "Fitted Values", ylab = "Residuals")
+# Plot the residuals of the model
+plot(predictions, residuals(mlr_model), main = "Residuals vs Fitted", xlab = "Fitted Values", ylab = "Residuals")
+residuals_test <- test_data_regression$motor_UPDRS - predictions
+plot(predictions, residuals_test,
+main = "Residuals vs Fitted",
+xlab = "Fitted Values",
+ylab = "Residuals")
+abline(h = 0, col = "red", lty = 2)  # Horizontal line at zero
+plot(predictions, residuals_test,
+main = "Residuals vs Fitted",
+xlab = "Fitted Values",
+ylab = "Residuals")
+# Compare predicted vs actual values
+plot(test_data_regression$motor_UPDRS, predictions, main = "Predicted vs Actual motor_UPDRS")
+plot(test_data_regression$motor_UPDRS, predictions,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+abline(0,1, col = "red")  # Perfect fit line
+#Predicted vs Actual Comparison
+plot(test_data_regression$motor_UPDRS, predictions,
+xlab = "Actual motor_UPDRS", ylab = "Predicted motor_UPDRS",
+main = "Actual vs Predicted motor_UPDRS")
+abline(0,1, col = "red")  # Perfect fit line
+vif_values <- vif(mlr_model)
+library(car)
+vif_values <- vif(mlr_model)
+print(vif_values)
+x <- model.matrix(motor_UPDRS ~ ., data = train_data_regression)[,-1]
+y <- train_data_regression$motor_UPDRS
+lasso_model <- cv.glmnet(x, y, alpha = 1)
+print(coef(lasso_model, s = "lambda.min"))
+cat("Adjusted R-squared:", adj_rsq, "\n")
+adj_rsq <- summary(mlr_model)$adj.r.squared
+cat("Adjusted R-squared:", adj_rsq, "\n")
+# Plot Standardized Residuals
+standardized_residuals <- rstandard(mlr_model)
+plot(predictions, standardized_residuals,
+main = "Standardized Residuals vs Fitted",
+xlab = "Fitted Values",
+ylab = "Standardized Residuals")
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+# Loading and Cleaning the Data
+install.packages('tidyverse')
+install.packages('caret')
+install.packages('class')
+install.packages('rpart')
+install.packages('rpart.plot')
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+# Loading and Cleaning the Data
+install.packages('tidyverse')
+install.packages('caret')
+install.packages('class')
+install.packages('rpart')
+install.packages('rpart.plot')
+install.packages('plotly')
+install.packages("randomForest")
+text(pruned_model, use.n = TRUE, all = TRUE, cex = 0.6)
+plot(model_full, uniform = TRUE, margin = 0.1)
+text(model_full, use.n = TRUE, all = TRUE, cex = 0.6)
+renv::init()
+renv::init()
+install.packages('renv')
+renv::init()
